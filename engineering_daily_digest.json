@@ -1,0 +1,238 @@
+{
+  "name": "Engineering daily digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": " 0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -400,
+        -16
+      ],
+      "id": "1afc1814-dbb2-46a8-8dab-ce9cb46e6ae3",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/graphql",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github.v4+json"
+            },
+            {
+              "name": "User-Agent",
+              "value": "n8n-eng-pulse"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: `query EngPulse($q: String!) {\n    search(query: $q, type: ISSUE, first: 50) {\n      nodes {\n        ... on PullRequest {\n          number title url createdAt updatedAt isDraft\n          additions deletions changedFiles\n          repository { nameWithOwner }\n          author { login }\n          reviewDecision\n          reviewRequests(first: 5) { nodes { requestedReviewer { ... on User { login } } } }\n          commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }\n        }\n      }\n    }\n    rateLimit { remaining resetAt }\n  }`, variables: { q: \"org:n8n-io is:open is:pr\" } }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -160,
+        -16
+      ],
+      "id": "8debb181-d003-4e2a-adb0-d45f693cea21",
+      "name": "HTTP Request",
+      "credentials": {
+        "githubApi": {
+          "id": "REPLACE_WITH_YOUR_GITHUB_CREDENTIAL_ID",
+          "name": "GitHub account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "= Open PR snapshot — totals: {{ $json.totals.open }} open ({{ $json.totals.drafts }} drafts), {{ $json.totals.flagged }} flagged.\n\n  Flagged PRs (sorted by staleness):\n  {{ JSON.stringify($json.flaggedPrs, null, 2) }}\n\n  Heavy-load authors (3+ open PRs):\n  {{ JSON.stringify($json.heavyAuthors, null, 2) }}\n\n  Produce, in this order:\n  1. **Top 3 actions for today** — one bullet each, naming the PR and the specific action.\n  2. **Patterns worth noticing** — 1–2 lines on systemic signals (review bottlenecks, aging trend, CI debt).\n  3. **What to ignore** — only if any flagged items look noisy; otherwise omit this section entirely.\n\n  Hard cap: 200 words. No preamble, no closing.\n  - Click \"Add Option\" → \"System Message\" and paste:\n\n  You are producing a Director of Engineering's daily morning briefing on open pull request state. Audience: a senior engineering leader who needs to know what to act on, not a\n   recap of every PR. Tone: terse, specific, signal-only. No emojis. No \"great work team\" cheerleading. Reference PRs as `repo#NNN`. Include URLs only for items requiring\n  direct action today. If there is nothing actionable, say so in one sentence and stop.\n  - Output Parser: leave off (we want plain text, not structured)",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        320,
+        -16
+      ],
+      "id": "0f742b11-41fc-4307-9cd9-59b39ba019f7",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-haiku-4-5-20251001",
+          "mode": "list",
+          "cachedResultName": "Claude Haiku 4.5"
+        },
+        "options": {
+          "maxTokensToSample": 600,
+          "temperature": 0.3
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.5,
+      "position": [
+        256,
+        160
+      ],
+      "id": "454fc162-f008-4903-b872-03ebb118f2d5",
+      "name": "Anthropic Chat Model",
+      "credentials": {
+        "anthropicApi": {
+          "id": "REPLACE_WITH_YOUR_ANTHROPIC_CREDENTIAL_ID",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiText = $input.first().json.text;\n  const totals = $('Enrich and flag').first().json.totals;\n  const heavyAuthors = $('Enrich and flag').first().json.heavyAuthors;\n  const date = new Date().toISOString().slice(0, 10);\n\n  function mdToHtml(md) {\n    return md\n      .replace(/^## (.+)$/gm, '<h2 style=\"margin:24px 0 8px;font-size:16px;color:#1a1a1a;border-bottom:2px solid #e5e5e5;padding-bottom:6px;\">$1</h2>')\n      .replace(/\\*\\*(.+?)\\*\\*/g, '<strong>$1</strong>')\n      .replace(/`([^`]+)`/g, '<code style=\"background:#f0f0f0;padding:2px 6px;border-radius:3px;font-family:ui-monospace,monospace;font-size:13px;\">$1</code>')\n      .replace(/^- (.+)$/gm, '<li style=\"margin:6px 0;\">$1</li>')\n      .replace(/(<li[\\s\\S]*?<\\/li>(?:\\s*<li[\\s\\S]*?<\\/li>)*)/g, '<ul style=\"margin:8px 0 12px;padding-left:20px;\">$1</ul>')\n      .split(/\\n\\n+/).map(p => /^<(h2|ul)/.test(p.trim()) ? p : `<p style=\"margin:10px 0;\">${p}</p>`).join('\\n');\n  }\n\n  const heavyAuthorsLine = heavyAuthors.map(a => `${a.author} (${a.openPRs})`).join(' · ');\n\n  const html = `<!DOCTYPE html>\n  <html><head><meta charset=\"UTF-8\"></head>\n  <body style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#1a1a1a;background:#fff;\">\n    <div style=\"border-left:4px solid #6e44ff;padding:10px 16px;background:#f8f7ff;\">\n      <h1 style=\"margin:0;font-size:20px;color:#6e44ff;\">Eng Pulse — ${date}</h1>\n      <div style=\"margin-top:4px;font-size:13px;color:#666;\">Daily PR health digest · n8n-io</div>\n    </div>\n    <table role=\"presentation\" style=\"width:100%;margin:20px 0;border-collapse:separate;border-spacing:12px 0;\">\n      <tr>\n        <td style=\"padding:14px;background:#fafafa;border-radius:6px;text-align:center;width:33%;\">\n          <div style=\"font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:#888;\">Open</div>\n          <div style=\"font-size:28px;font-weight:700;margin-top:4px;\">${totals.open}</div>\n        </td>\n        <td style=\"padding:14px;background:#fafafa;border-radius:6px;text-align:center;width:33%;\">\n          <div style=\"font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:#888;\">Flagged</div>\n          <div style=\"font-size:28px;font-weight:700;margin-top:4px;color:#d97706;\">${totals.flagged}</div>\n        </td>\n        <td style=\"padding:14px;background:#fafafa;border-radius:6px;text-align:center;width:33%;\">\n          <div style=\"font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:#888;\">Drafts</div>\n          <div style=\"font-size:28px;font-weight:700;margin-top:4px;\">${totals.drafts}</div>\n        </td>\n      </tr>\n    </table>\n    ${mdToHtml(aiText)}\n    <div style=\"margin-top:32px;padding-top:16px;border-top:1px solid #eee;font-size:12px;color:#888;\">\n      Heavy load: ${heavyAuthorsLine}<br>\n      <a href=\"https://github.com/n8n-io/n8n/pulls\" style=\"color:#6e44ff;\">Open n8n PR queue</a>\n    </div>\n  </body></html>`;\n\n  return [{ json: { html, subject: `Eng Pulse — ${date} (${totals.flagged} flagged)` } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        240
+      ],
+      "id": "0afdfd9f-8d53-431f-a8c7-b59bed376393",
+      "name": "Format data"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json.data;\n  if (!data?.search?.nodes) {\n    throw new Error('GraphQL returned no search results — check token scopes and query');\n  }\n\n  const now = new Date();\n  const days = (iso) => Math.floor((now - new Date(iso)) / 86_400_000);\n\n  const prs = data.search.nodes.map(pr => {\n    const out = {\n      repo: pr.repository.nameWithOwner,\n      number: pr.number,\n      title: pr.title,\n      url: pr.url,\n      author: pr.author?.login ?? 'unknown',\n      daysOpen: days(pr.createdAt),\n      daysSinceUpdate: days(pr.updatedAt),\n      isDraft: pr.isDraft,\n      sizeLOC: pr.additions + pr.deletions,\n      files: pr.changedFiles,\n      review: pr.reviewDecision,                                              // APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | null\n      ci: pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? 'NONE',     // SUCCESS | FAILURE | PENDING | NONE\n      flags: []\n    };\n    if (!out.isDraft && out.daysSinceUpdate > 5)              out.flags.push('STALE');\n    if (!out.isDraft && out.daysOpen > 14)                    out.flags.push('AGING');\n    if (out.review === 'APPROVED' && out.daysSinceUpdate > 1) out.flags.push('APPROVED_UNMERGED');\n    if (out.ci === 'FAILURE')                                  out.flags.push('CI_FAILING');\n    if (out.sizeLOC > 800)                                     out.flags.push('LARGE');\n    return out;\n  });\n\n  const flagged = prs.filter(p => p.flags.length);\n  const byAuthor = prs.reduce((acc, p) => { acc[p.author] = (acc[p.author] ?? 0) + 1; return acc; }, {});\n  const heavyAuthors = Object.entries(byAuthor)\n    .filter(([, n]) => n >= 3)\n    .sort(([, a], [, b]) => b - a)\n    .map(([author, openPRs]) => ({ author, openPRs }));\n\n  return [{ json: {\n    totals: { open: prs.length, flagged: flagged.length, drafts: prs.filter(p => p.isDraft).length },\n    heavyAuthors,\n    flaggedPrs: flagged.sort((a, b) => b.daysSinceUpdate - a.daysSinceUpdate),\n    rateLimit: data.rateLimit\n  }}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        80,
+        -16
+      ],
+      "id": "5d3850fb-62b4-456e-9751-710cc1df4e3e",
+      "name": "Enrich and flag"
+    },
+    {
+      "parameters": {
+        "fromEmail": "your-email@example.com",
+        "toEmail": "your-email@example.com",
+        "subject": "={{ $json.subject }}",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        -32,
+        256
+      ],
+      "id": "98fe434b-c286-4420-8f41-42036a19a6f5",
+      "name": "Send an Email",
+      "webhookId": "REPLACE_WITH_WEBHOOK_ID",
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_WITH_YOUR_SMTP_CREDENTIAL_ID",
+          "name": "SMTP account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Enrich and flag",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Format data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich and flag": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format data": {
+      "main": [
+        [
+          {
+            "node": "Send an Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "REPLACE_WITH_VERSION_ID",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "REPLACE_WITH_INSTANCE_ID"
+  },
+  "id": "REPLACE_WITH_WORKFLOW_ID",
+  "tags": []
+}
